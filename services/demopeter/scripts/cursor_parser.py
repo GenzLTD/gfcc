@@ -457,7 +457,21 @@ class CursorParser:
     # ===== 辅助 =====
 
     _TIMESTAMP_TAG_RE = re.compile(r"<timestamp>([^<]+)</timestamp>")
-    _CURSOR_TS_FORMAT = "%A, %b %d, %Y, %I:%M %p"
+
+    # 固定英文月份/上下午表 + 正则，不用 strptime 的 %A/%b——
+    # 它们跟进程 locale 走：zh_CN.UTF-8 下 "Monday"/"Oct" 直接
+    # ValueError，导致时间戳整段落空。此处的英文拼写是 Cursor
+    # 写入格式本身，与运行环境语言无关。
+    _CURSOR_TS_RE = re.compile(
+        r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s*"
+        r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),\s*(\d{4}),\s*"
+        r"(\d{1,2}):(\d{2})\s*(AM|PM)",
+        re.IGNORECASE,
+    )
+    _MONTHS = {
+        "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+        "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+    }
 
     @classmethod
     def _extract_timestamp(cls, text: str) -> str:
@@ -470,10 +484,19 @@ class CursorParser:
         if not m:
             return ""
         raw = m.group(1).strip()
-        # 去掉尾部 "(UTC+8)" 之类的时区展示后缀
-        raw = re.sub(r"\s*\([^)]*\)\s*$", "", raw)
+        ts = cls._CURSOR_TS_RE.search(raw)
+        if not ts:
+            return ""
+        month = cls._MONTHS[ts.group(2).title()]
+        day, year = int(ts.group(3)), int(ts.group(4))
+        hour, minute = int(ts.group(5)), int(ts.group(6))
+        meridiem = ts.group(7).upper()
+        if meridiem == "PM" and hour != 12:
+            hour += 12
+        elif meridiem == "AM" and hour == 12:
+            hour = 0
         try:
-            return datetime.strptime(raw, cls._CURSOR_TS_FORMAT).isoformat()
+            return datetime(year, month, day, hour, minute).isoformat()
         except ValueError:
             return ""
 
