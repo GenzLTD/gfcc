@@ -15,8 +15,12 @@ Cursor 对话导入 DemoPeter RAG 知识库
   # 扫描预览（不写入）
   python scripts/import_cursor_transcripts.py --dry-run
 
+  # 指定语料目录（Mac/Linux 必需；缺省读环境变量 CURSOR_PROJECTS_DIR，
+  # 再缺省回退 Windows 原机路径）
+  python scripts/import_cursor_transcripts.py --source-dir ~/.cursor/projects --dry-run
+
   # 完整导入
-  python scripts/import_cursor_transcripts.py
+  python scripts/import_cursor_transcripts.py --source-dir ~/.cursor/projects
 
   # 仅导入指定项目
   python scripts/import_cursor_transcripts.py --project "e-Nezha"
@@ -63,8 +67,6 @@ from scripts.cursor_parser import (
     CursorParser,
     CursorSession,
     ConversationChunk,
-    CURSOR_PROJECTS_DIR,
-    PROJECT_MAPPING,
 )
 
 # ===== 常量 =====
@@ -75,9 +77,10 @@ CHROMA_BATCH_SIZE = 100
 class CursorImporter:
     """Cursor 对话 Chroma 导入器"""
 
-    def __init__(self, dry_run: bool = False):
+    def __init__(self, dry_run: bool = False, source_dir: str | Path | None = None):
         self.dry_run = dry_run
-        self.parser = CursorParser()
+        self.parser = CursorParser(projects_dir=source_dir)
+        self.source_dir = self.parser.projects_dir
         self._client = None
         self._collection = None
         self._stats = {
@@ -120,7 +123,7 @@ class CursorImporter:
                         "涵盖 Zervi 微服务/Nezha Spring AI/Iamgeek 社区/"
                         "SmartJobs 招聘/TimesSquare 知识库等项目"
                     ),
-                    "source": "C:\\Users\\HUAWEI\\.cursor\\projects",
+                    "source": str(self.source_dir),
                     "created_at": datetime.now().isoformat(),
                 },
             )
@@ -148,7 +151,7 @@ class CursorImporter:
         print("\n" + "=" * 60)
         print("  Cursor 对话 → DemoPeter RAG 知识库 导入工具")
         print("=" * 60)
-        print(f"  源目录: {CURSOR_PROJECTS_DIR}")
+        print(f"  源目录: {self.source_dir}")
         print(f"  模式: {'🔍 预览 (dry-run)' if self.dry_run else '📥 正式导入'}")
         if project_filter:
             print(f"  过滤: {project_filter}")
@@ -385,6 +388,11 @@ def main():
         """,
     )
     parser.add_argument(
+        "--source-dir", type=str, default=None,
+        help="Cursor 语料根目录（如 ~/.cursor/projects）。"
+             "缺省读环境变量 CURSOR_PROJECTS_DIR，再缺省回退 Windows 原机路径",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true",
         help="预览模式：扫描但不写入 Chroma",
     )
@@ -409,7 +417,7 @@ def main():
 
     # 搜索模式
     if args.search:
-        importer = CursorImporter(dry_run=False)
+        importer = CursorImporter(dry_run=False, source_dir=args.source_dir)
         if not importer.is_available:
             print("❌ Chroma 不可用，无法搜索")
             return
@@ -422,7 +430,7 @@ def main():
         return
 
     # 导入模式
-    importer = CursorImporter(dry_run=args.dry_run)
+    importer = CursorImporter(dry_run=args.dry_run, source_dir=args.source_dir)
     try:
         importer.import_all(
             project_filter=args.project,

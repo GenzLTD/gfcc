@@ -14,14 +14,20 @@ Cursor JSONL 对话解析器
 """
 
 import json
+import os
 import re
 from pathlib import Path
 from datetime import datetime
 from typing import Iterator, Optional
 from dataclasses import dataclass, field
 
-# Cursor projects 根目录
-CURSOR_PROJECTS_DIR = Path(r"C:\Users\HUAWEI\.cursor\projects")
+# Cursor projects 根目录：优先环境变量 CURSOR_PROJECTS_DIR，
+# 缺省回退 Windows 原机路径（历史默认，保持向后兼容）。
+# Mac/Linux 侧请设置环境变量，或通过 CursorParser(projects_dir=...) /
+# 导入脚本 --source-dir 显式传入，不要依赖写死的单机路径。
+CURSOR_PROJECTS_DIR = Path(
+    os.environ.get("CURSOR_PROJECTS_DIR", r"C:\Users\HUAWEI\.cursor\projects")
+)
 
 # 项目路径 → 友好名称 + D 盘项目映射
 PROJECT_MAPPING = {
@@ -269,6 +275,7 @@ class CursorParser:
         """解析单个 JSONL 文件为 CursorSession"""
         turns = []
         total_chars = 0
+        timestamps: list[str] = []
 
         with open(jsonl_path, "r", encoding="utf-8") as f:
             for line in f:
@@ -289,6 +296,11 @@ class CursorParser:
                 if not text:
                     continue
 
+                # 提取轮次时间戳（Cursor 在消息开头内嵌 <timestamp> 标签）
+                ts_iso = self._extract_timestamp(text)
+                if ts_iso:
+                    timestamps.append(ts_iso)
+
                 # 脱敏
                 text = self._sanitize(text)
 
@@ -302,6 +314,8 @@ class CursorParser:
         if not turns:
             return None
 
+        timestamps.sort()
+
         return CursorSession(
             session_id=session_id or jsonl_path.stem,
             project_dir=project_dir,
@@ -312,6 +326,8 @@ class CursorParser:
             turns=turns,
             total_chars=total_chars,
             turn_count=len(turns),
+            first_timestamp=timestamps[0] if timestamps else "",
+            last_timestamp=timestamps[-1] if timestamps else "",
         )
 
     def _extract_text(self, record: dict) -> str:
@@ -432,11 +448,57 @@ class CursorParser:
                 "turn_start": start,
                 "turn_end": end,
                 "total_turns": session.turn_count,
+                "first_timestamp": session.first_timestamp,
+                "last_timestamp": session.last_timestamp,
                 "file_path": session.file_path,
             },
         )
 
     # ===== 辅助 =====
+
+    _TIMESTAMP_TAG_RE = re.compile(r"<timestamp>([^<]+)</timestamp>")
+
+    # 固定英文月份/上下午表 + 正则，不用 strptime 的 %A/%b——
+    # 它们跟进程 locale 走：zh_CN.UTF-8 下 "Monday"/"Oct" 直接
+    # ValueError，导致时间戳整段落空。此处的英文拼写是 Cursor
+    # 写入格式本身，与运行环境语言无关。
+    _CURSOR_TS_RE = re.compile(
+        r"(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s*"
+        r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2}),\s*(\d{4}),\s*"
+        r"(\d{1,2}):(\d{2})\s*(AM|PM)",
+        re.IGNORECASE,
+    )
+    _MONTHS = {
+        "Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6,
+        "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
+    }
+
+    @classmethod
+    def _extract_timestamp(cls, text: str) -> str:
+        """提取消息开头 <timestamp>Monday, Oct 26, 2026, 8:12 PM (UTC+8)</timestamp>
+        为 ISO 字符串；无标签或解析失败返回空串。
+
+        时区后缀只作展示，不参与解析——统一按本地时间处理。
+        """
+        m = cls._TIMESTAMP_TAG_RE.search(text[:400])
+        if not m:
+            return ""
+        raw = m.group(1).strip()
+        ts = cls._CURSOR_TS_RE.search(raw)
+        if not ts:
+            return ""
+        month = cls._MONTHS[ts.group(2).title()]
+        day, year = int(ts.group(3)), int(ts.group(4))
+        hour, minute = int(ts.group(5)), int(ts.group(6))
+        meridiem = ts.group(7).upper()
+        if meridiem == "PM" and hour != 12:
+            hour += 12
+        elif meridiem == "AM" and hour == 12:
+            hour = 0
+        try:
+            return datetime(year, month, day, hour, minute).isoformat()
+        except ValueError:
+            return ""
 
     @staticmethod
     def _sanitize(text: str) -> str:
